@@ -1,0 +1,149 @@
+{% import "components/ui/index.jinja2" as ui %}
+<main class="w-full p-5 sm:p-6 lg:p-8 flex-1 flex flex-col gap-5">
+  {% call ui.sticky_bar() %}
+    {{ ui.page_header(title=_('TikTok Shop'), subtitle=_('Automatic catalog, variant, and inventory sync via TikTok Shop Open API v202309'), icon='ti ti-brand-tiktok') }}
+  {% endcall %}
+  {{ ui.alert('ttAlert') }}
+
+  {% call ui.card(extra_class='p-5 flex flex-col gap-4') %}
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <div class="flex items-center gap-2">
+        <h2 class="text-base font-semibold text-white">{{ _('Connection & Sync') }}</h2>
+        <span id="ttEnvBadge" class="hidden">{{ ui.badge(label=_('Sandbox'), icon='ti ti-flask', variant='warning') }}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        {{ ui.button(label=_('Connect TikTok Shop'), icon='ti ti-link', id='ttConnectBtn', variant='secondary') }}
+        {{ ui.button(label=_('Sync full catalog'), icon='ti ti-refresh', id='ttSyncAllBtn') }}
+      </div>
+    </div>
+    <dl class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+      <div><dt class="text-slate-400">{{ _('Status') }}</dt><dd id="ttConnStatus" class="text-white font-medium">{{ _('Loading…') }}</dd></div>
+      <div><dt class="text-slate-400">{{ _('Synced') }}</dt><dd id="ttCountSynced" class="text-emerald-400 font-semibold">0</dd></div>
+      <div><dt class="text-slate-400">{{ _('Pending') }}</dt><dd id="ttCountPending" class="text-amber-400 font-semibold">0</dd></div>
+      <div><dt class="text-slate-400">{{ _('Errors') }}</dt><dd id="ttCountError" class="text-rose-400 font-semibold">0</dd></div>
+    </dl>
+  {% endcall %}
+
+  {% call ui.card(extra_class='p-5 flex flex-col gap-4') %}
+    <div class="flex items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-semibold text-white">{{ _('Category mapping') }}</h2>
+        <p class="text-xs text-slate-400">{{ _('Map ZenShop categories to TikTok Shop category IDs. Unmapped categories use the default category ID from plugin settings.') }}</p>
+      </div>
+      {{ ui.button(label=_('Save mappings'), icon='ti ti-device-floppy', id='ttSaveCatMapsBtn', variant='secondary') }}
+    </div>
+    <div id="ttCategoryMapsList" class="flex flex-col gap-2 text-sm text-slate-300"></div>
+  {% endcall %}
+
+  {% call ui.card(extra_class='p-5 flex flex-col gap-3') %}
+    <h2 class="text-base font-semibold text-white">{{ _('Recent sync activity') }}</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs text-slate-300">
+        <thead class="text-slate-400 border-b border-slate-800">
+          <tr>
+            <th class="py-2 pr-3">{{ _('Time') }}</th>
+            <th class="py-2 pr-3">{{ _('Action') }}</th>
+            <th class="py-2 pr-3">{{ _('Product') }}</th>
+            <th class="py-2 pr-3">{{ _('Status') }}</th>
+            <th class="py-2">{{ _('Message') }}</th>
+          </tr>
+        </thead>
+        <tbody id="ttLogsBody"></tbody>
+      </table>
+    </div>
+  {% endcall %}
+</main>
+
+<script nonce="{{ script_nonce() }}">
+(function () {
+  const API = '/api/v1/plugins/tiktok_shop';
+
+  async function loadStatus() {
+    const { ok, data, message } = await ZenUI.api.request(`${API}/status`);
+    if (!ok) { ZenUI.alert.show('ttAlert', message || 'Error loading status', 'error'); return; }
+    document.getElementById('ttEnvBadge').classList.toggle('hidden', !data.sandbox);
+    document.getElementById('ttConnStatus').textContent = data.connected ? 'Connected' : (data.has_app_credentials ? 'Not authorized' : 'Not configured');
+    document.getElementById('ttCountSynced').textContent = String(data.counts.synced || 0);
+    document.getElementById('ttCountPending').textContent = String(data.counts.pending || 0);
+    document.getElementById('ttCountError').textContent = String(data.counts.error || 0);
+
+    const tbody = document.getElementById('ttLogsBody');
+    tbody.replaceChildren();
+    (data.recent_logs || []).forEach(l => {
+      const tr = document.createElement('tr');
+      tr.className = 'border-b border-slate-800/60';
+      const cells = [
+        { text: l.created_at || '-', cls: 'py-2 pr-3 font-mono' },
+        { text: l.action || '-', cls: 'py-2 pr-3' },
+        { text: l.zenshop_product_id ? `#${Number(l.zenshop_product_id)}` : '-', cls: 'py-2 pr-3' },
+        { text: l.status || '-', cls: 'py-2 pr-3' },
+        { text: l.message || '', cls: 'py-2' },
+      ];
+      cells.forEach(c => {
+        const td = document.createElement('td');
+        td.className = c.cls;
+        td.textContent = String(c.text);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function loadCategoryMaps() {
+    const { ok, data } = await ZenUI.api.request(`${API}/category-maps`);
+    if (!ok) return;
+    const el = document.getElementById('ttCategoryMapsList');
+    el.replaceChildren();
+    (data.items || []).forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'grid grid-cols-1 sm:grid-cols-2 gap-2 items-center';
+
+      const label = document.createElement('span');
+      label.className = 'font-medium text-white';
+      label.textContent = String(item.zenshop_category_name || '');
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.dataset.zsCatId = String(Number(item.zenshop_category_id));
+      input.value = String(item.tiktok_category_id || '');
+      input.placeholder = 'TikTok Category ID';
+      input.className = 'zen-input text-xs py-1.5 px-2.5';
+
+      row.appendChild(label);
+      row.appendChild(input);
+      el.appendChild(row);
+    });
+  }
+
+  document.getElementById('ttConnectBtn').addEventListener('click', async () => {
+    const { ok, data, message } = await ZenUI.api.request(`${API}/oauth/url`);
+    if (!ok) { ZenUI.toast.show(message || 'Configure App Key/Secret first', 'error'); return; }
+    window.open(data.authorization_url, '_blank', 'noopener');
+  });
+
+  document.getElementById('ttSyncAllBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('ttSyncAllBtn');
+    btn.disabled = true;
+    try {
+      const { ok, data, message } = await ZenUI.api.request(`${API}/sync/full`, { method: 'POST' });
+      if (!ok) { ZenUI.toast.show(message || 'Sync failed', 'error'); return; }
+      ZenUI.toast.show(`Synced ${data.synced}/${data.total} (errors: ${data.errors})`, data.errors ? 'warning' : 'success');
+      await loadStatus();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('ttSaveCatMapsBtn').addEventListener('click', async () => {
+    const inputs = Array.from(document.querySelectorAll('#ttCategoryMapsList input[data-zs-cat-id]'));
+    const items = inputs
+      .filter(i => i.value.trim())
+      .map(i => ({ zenshop_category_id: Number(i.dataset.zsCatId), tiktok_category_id: i.value.trim() }));
+    const { ok, message } = await ZenUI.api.request(`${API}/category-maps`, { method: 'PUT', body: items });
+    ZenUI.toast.show(ok ? 'Mappings saved' : (message || 'Save failed'), ok ? 'success' : 'error');
+  });
+
+  loadStatus();
+  loadCategoryMaps();
+})();
+</script>
